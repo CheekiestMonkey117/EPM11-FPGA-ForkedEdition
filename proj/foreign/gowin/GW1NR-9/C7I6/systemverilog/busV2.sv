@@ -1,53 +1,86 @@
-// bus version 2
+`timescale 1ns/1ps
 
+module busv2 (
+    input m_clk,
+    input s_clk,
+    input s_valid,
 
+    inout ms_io,
+    inout [15:0] data
 
-module bus_v2 (
-    input M_clk,
-    input S_clk,
-    input S_VALID,
-    inout logic MS_IO,
-    inout [15:0] DataBus,
 );
 
-// Variables:
-wire S_clk_enabled;
-wire M_REQ;
-wire M_sync_en;
+// internal signals
+logic  m_request = 1'b0;            // m_clk synchronised into the s_clk domain
+wire  ms_io_sync;           // ms_io synchronised into the s_clk domain
+logic s_ack       = 1'b0;    // value the slave drives onto ms_io
+logic ms_io_wren = 1'b0;    // slave output enable for ms_io (starts released)
+logic m_ack = 1'b0; // Assumed from Master
+wire m_req_wire;
 
-// ---------------------------
-// HANDSHAKE
-// ---------------------------
 
-S_clk_enabled = S_clk & M_sync_en;
-dff_synchroniser Mclk_sync(.clk(S_clk_enabled), .async(M_clk), .sync(M_REQ));
 
-always_ff @(posedge M_REQ) begin
+// synchronisers
+dff_synchroniser M_clk_request(.clk(s_clk), .srst(1'b0), .async(m_clk), .sync(m_req_wire));
+dff_synchroniser ms_io_synchroniser(.clk(s_clk), .srst(1'b0), .async(ms_io), .sync(ms_io_sync));
 
-    if (MS_IO_wr_en) begin // if slave is enabled to write to the ms_io wire
-        MS_IO = M_REQ & S_VALID;
-    end
+// -------------------
+// STAGE 1: Handshake
+// -------------------
 
-    // And another case that sets MS_IO = z; so that when we don't use the MS_IO to send we just recieve from master.
+
+assign ms_io = ms_io_wren ? s_ack : 1'bz;  
+
+always @(m_req_wire) begin
+    m_request <= m_req_wire;
+end
+
+always_ff @(posedge m_request) begin
+    // Our first state, we receive the master request for transmission.
+    // If the slave is valid, then we can send over the handshake validation and raise M_clk_en and ms_io_wren high.
+
+    s_ack <= m_request & s_valid;
+    ms_io_wren <= 1'b1;
+
+    
+end
+
+always_ff @(negedge m_request) begin
+    // when m_request goes low thats either due to acknowledgement of handshake or
+    // a timeout. For now I will assume timeout doesn't occur.
+
+    ms_io_wren <= 0; // Slave will let go of the ms_io line
+    m_ack <= 1'b1; // Control signal to indicate master acknowledges.
 
 end
 
 
-always_ff @(M_clk && wr_en) begin
 
-    case (count)
-        0 : R1 = DataBus;
-        1 : R0 = DataBus;
-        2 : R2 = R1, R1 = Databus;
-        3 : R0 = DataBus;
+/*
+
+
+always_ff @(M_clk & M_clk_en) begin 
+    // FSM, goes through the clocks of the Master
+    // The enable only goes high after the handshake
+
+    case (counter) 
+        0 : 
+
+
     endcase
 
 
 
+
+
+
+
+    // Finally increment the counter:
+    counter = counter + 1;
+    
+
+end
+*/
+
+
 endmodule
-
-
-
-
-
-
