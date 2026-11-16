@@ -91,10 +91,11 @@ always_ff @(posedge m_clk) begin
 
         casez ({pos_tick, rdwr})
         {3'd0, 1'b?} : begin R1 <= data ; end                                                                                  // tick 1
-        {3'd1, 1'b?} : begin R2 <= R1 ; R1 <= data ; R5[3:0] <= crc_pf ? 4'b1010 : 4'b0101; end                                // tick 3
+        {3'd1, 1'b?} : begin R2 <= R1 ; R1 <= data ; R5[3:0] <= crc_pf ? 4'b1010 : 4'b0101; rdwr <= ms_io_sync ; end           // tick 3
         {3'd2, 1'b1} : begin R3 <= R2 ; R2 <= R1 ; R1 <= data ; R5[7:4] <= crc_pf ? 4'b1010 : 4'b0101; end                     // tick 5
         {3'd3, 1'b1} : begin R4 <= R3 ; R3 <= R2 ; R2 <= R1 ; R1 <= data ; R5[11:8] <= crc_pf ? 4'b1010 : 4'b0101; end         // tick 7
         {3'd4, 1'b1} : begin R5[15:12] <= crc_pf ? 4'b1010 : 4'b0101; end                                                      // tick 9
+        {3'd5, 1'b1} : begin s_rdata <= R5 ; end                                                                               // tick 11
         default      : ; // hold everything
         endcase
     end
@@ -110,6 +111,7 @@ always_ff @(negedge m_clk) begin
         {3'd1, 1'b?} : begin R0 <= data ; end   // tick 4
         {3'd2, 1'b1} : begin R0 <= data ; end   // tick 6
         {3'd3, 1'b1} : begin R0 <= data ; end   // tick 8
+        {3'd4, 1'b1} : begin data_wr_en <= 1 ; end   // tick 10
         default      : ; // hold
         endcase
     end
