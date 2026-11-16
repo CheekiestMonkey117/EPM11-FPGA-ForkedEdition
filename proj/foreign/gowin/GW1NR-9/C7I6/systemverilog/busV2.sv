@@ -35,6 +35,8 @@ logic [1:0] crc_idx = 2'd0; // which 4-bit slot of R5 the next CRC result goes i
 logic rdwr = 1'b1;
 logic [2:0] pos_tick = 3'd0; // number of m_clk rising edges seen since data_en went high
 logic [2:0] neg_tick = 3'd0; // number of m_clk falling edges seen since data_en went high
+logic Global_rst = 1'b0;
+
 
 // synchronisers
 dff_synchroniser M_clk_request(.clk(s_clk), .srst(1'b0), .async(m_clk), .sync(m_req_wire));
@@ -60,6 +62,7 @@ always_ff @(posedge m_request) begin
     // Detect m_request, send back handshake and allow bus control
     s_ack <= m_request & s_valid;
     ms_io_wren <= 1'b1;
+    Global_rst <= 1'b0;
 
     
 end
@@ -95,7 +98,7 @@ always_ff @(posedge m_clk) begin
         {3'd2, 1'b1} : begin R3 <= R2 ; R2 <= R1 ; R1 <= data ; R5[7:4] <= crc_pf ? 4'b1010 : 4'b0101; end                     // tick 5
         {3'd3, 1'b1} : begin R4 <= R3 ; R3 <= R2 ; R2 <= R1 ; R1 <= data ; R5[11:8] <= crc_pf ? 4'b1010 : 4'b0101; end         // tick 7
         {3'd4, 1'b1} : begin R5[15:12] <= crc_pf ? 4'b1010 : 4'b0101; end                                                      // tick 9
-        {3'd5, 1'b1} : begin s_rdata <= R5 ; end                                                                               // tick 11
+        {3'd5, 1'b1} : begin s_rdata <= R5 ; end                                                               // tick 11
         default      : ; // hold everything
         endcase
     end
@@ -111,11 +114,44 @@ always_ff @(negedge m_clk) begin
         {3'd1, 1'b?} : begin R0 <= data ; end   // tick 4
         {3'd2, 1'b1} : begin R0 <= data ; end   // tick 6
         {3'd3, 1'b1} : begin R0 <= data ; end   // tick 8
-        {3'd4, 1'b1} : begin data_wr_en <= 1 ; end   // tick 10
+        {3'd4, 1'b1} : begin data_wr_en <= 1 ; ms_io_wren <= 1'b1 ; end   // tick 10, hand over control to slave
+        {3'd5, 1'b1} : begin Global_rst <= 1'b1; end   // tick 12, Reset 
+        
         default      : ; // hold
         endcase
     end
 end
+
+
+// Reset Block
+// Puts every register that changes during a transaction back to its
+// declared start value, so the next handshake starts from a clean state.
+always_ff @(posedge Global_rst) begin
+    // Handshake
+    m_request    <= 1'b0;
+    handshake_en <= 1'b1;   // must go back to 1 or the next handshake is ignored
+    s_ack        <= 1'b0;
+    m_ack        <= 1'b0;
+    ms_io_wren   <= 1'b0;   // release ms_io
+
+    // Data phase control
+    data_en    <= 1'b0;
+    data_wr_en <= 1'b0;     // release the data bus
+    rdwr       <= 1'b1;     // back to default direction (set from ms_io at tick 3)
+    pos_tick   <= 3'd0;
+    neg_tick   <= 3'd0;
+    cycle      <= 3'd0;
+
+    // Data registers
+    R0      <= 16'h0000;
+    R1      <= 16'h0000;
+    R2      <= 16'h0000;
+    R3      <= 16'h0000;
+    R4      <= 16'h0000;
+    R5      <= 16'h0000;    // clear old CRC pass/fail results
+    s_rdata <= 16'h0000;
+end
+
 
 
 
