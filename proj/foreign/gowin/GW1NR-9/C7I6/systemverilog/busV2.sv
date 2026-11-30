@@ -3,111 +3,112 @@
 // Work in progress.
 // My general structure:
 // - Inputs/outputs, and Internal signals. (I need to work on naming conventions, and remove redundancies)
-// - Synchronisers for the M_request and the ms_io read or write operation.
+// - Synchronisers for the M_request.
 // - STAGE 1: Handshake
 // - STAGE 2 (and 3): Data bus, I made two FSMs, one for the posedge and another for the negedge. This gives us the DDR speed, and also I found
 // makes it much easier to read each step of the protocol.
 // - STAGE 4: fetch read data. When a read is issued, we need to wait for the slave to fetch the data. I still need to finish this.
-// - Reset Block: I have grouped all the control and other registers together so that at the end of the protocol they all get set back 
-// to their initial state. Some of these are probably unnecessary, but I'll work on that later.
-
 
 module busv2 (
-    input m_clk,
-    input s_clk,
-    input s_valid,
+    input   logic           s_clk,
+    input   logic           s_valid,
+    input   logic           m_clk,
 
-    inout ms_io,
-    inout [15:0] data,
+    inout   wire            ms_io,
+    inout   wire    [15:0]  ms_data,
 
-    output logic fetch_data = 1'b0, // Signal to fetch data (logic so STAGE 4 can set it procedurally)
-    output [31:0] fetch_addr, // Address the user's memory fetch system should read (valid while fetch_data is high)
-    input [31:0] rdata, // Fetched data
-    input data_fetched, // Signal indicating data fetched.
-
-    output write_request,      // s_clk domain: a write has arrived, grab write_addr/write_data (stays high until the next transaction)
-    output [31:0] write_addr,  // address of the last write   (valid while write_request is high)
-    output [31:0] write_data   // data of the last write      (valid while write_request is high)
+    output  logic   [31:0]  m_axi_awaddr,
+    output  logic   [2:0]   m_axi_awprot,
+    output  logic           m_axi_awvalid = 1'b0,
+    input   logic           m_axi_awready,
+    output  logic   [31:0]  m_axi_wdata,
+    output  logic   [3:0]   m_axi_wstrb,
+    output  logic           m_axi_wvalid = 1'b0,
+    input   logic           m_axi_wready,
+    input   logic   [1:0]   m_axi_bresp,
+    input   logic           m_axi_bvalid,
+    output  logic           m_axi_bready,
+    output  logic   [31:0]  m_axi_araddr,
+    output  logic   [2:0]   m_axi_arprot,
+    output  logic           m_axi_arvalid = 1'b0,
+    input   logic           m_axi_arready,
+    input   logic   [31:0]  m_axi_rdata,
+    input   logic   [1:0]   m_axi_rresp,
+    input   logic           m_axi_rvalid,
+    output  logic           m_axi_rready
 
 );
 
 // internal signals (Apologies for the current mess)
-logic  m_request = 1'b0;            // m_clk synchronised into the s_clk domain
-wire  ms_io_sync;           // ms_io synchronised into the s_clk domain
-logic s_ack       = 1'b0;    // value the slave drives onto ms_io
-logic ms_io_wren = 1'b0;    // slave output enable for ms_io (starts released)
-logic m_ack = 1'b0; // Assumed from Master
-logic handshake_en = 1'b1;
-wire m_req_wire;
-logic crc_store = 1'b0;
-logic data_wr_en = 1'b0; // slave cannot write to data initially.
-logic data_en = 1'b0;
-logic [15:0] R0 = '0, R1 = '0, R2 = '0, R3 = '0, R4 = '0, R5 = '0;
-logic [15:0] s_rdata = 16'h0000; // data the slave drives onto the data bus
-logic [3:0] counter = 4'b0000;
-logic [2:0] cycle = 3'b000;
-wire crc_pf;
-logic crc_store_en = 1'b0;
-logic [1:0] crc_idx = 2'd0; // which 4-bit slot of R5 the next CRC result goes in
-logic rdwr = 1'b1;
-logic [2:0] pos_tick = 3'd0; // number of m_clk rising edges seen since data_en went high
-logic [2:0] neg_tick = 3'd0; // number of m_clk falling edges seen since data_en went high
-logic Global_rst = 1'b0;
+logic i_ack       = 1'b0;    // value the slave drives onto ms_io
+logic i_bus_drive = 1'b0; // slave cannot write to ms_data initially.
+logic [15:0] i_rx_crc = '0;
+logic [3:0][15:0] i_rx_word = '0;
+logic [3:0] i_crc_pass = 4'b0000;
+wire [15:0] i_rx_status = {{2{i_crc_pass[3], ~i_crc_pass[3]}}, {2{i_crc_pass[2], ~i_crc_pass[2]}}, {2{i_crc_pass[1], ~i_crc_pass[1]}}, {2{i_crc_pass[0], ~i_crc_pass[0]}}};
+logic [15:0] i_bus_out_rise = 16'h0000, i_bus_out_fall = 16'h0000;
+wire i_crc_ok;
+logic i_wr_transaction = 1'b1;
+logic [2:0] i_rise_beat = 3'd0; // number of m_clk rising edges seen since i_data_phase went high
+wire i_m_clk, i_wr_req;
+logic i_m_clk_d1 = 1'b0, i_done_d1 = 1'b0, i_wr_req_d1 = 1'b0, i_axi_wr_busy = 1'b0;
+logic [5:0] i_timeout_cnt = 6'd0;
+logic [1:0] i_bus_state = 2'b00;
+wire  i_ack_drive = i_bus_state[0], i_data_phase = i_bus_state[1];
+logic i_done_async = 1'b0;
+wire i_done;
+
+localparam logic [1:0] IDLE_ST = 2'b00, HANDSHAKE_ST = 2'b01, DATA_ST = 2'b10;
+localparam logic [3:0] ADDR_HI_ST    = 4'b000?, ADDR_LO_ST    = 4'b001?,
+                       WR_DATA_HI_ST = 4'b0101, WR_DATA_LO_ST = 4'b0111, WR_CHECK_ST   = 4'b1001, WR_STATUS_ST = 4'b1011,
+                       RD_FETCH_ST   = 4'b0100, RD_SEND_HI_ST = 4'b0110, RD_SEND_LO_ST = 4'b1000, RD_STATUS_ST = 4'b1010;
+localparam logic [1:0] FETCH_IDLE_ST = 2'b00, FETCH_ADDR_ST = 2'b01, FETCH_DATA_ST = 2'b11, FETCH_READY_ST = 2'b10;
 
 // Status Register Setup: 8 x 32-bit registers, held in status_registers.sv (instantiated below)
-// Addresses STATUS_BASE .. STATUS_BASE+7 map to registers 0..7 (one address per register).
-localparam logic [31:0] STATUS_BASE  = 32'h0000_0000;
+// Addresses 0 .. 7 map to registers 0..7 (one address per register).
 localparam int          STATUS_COUNT = 8;
-wire  [31:0] status_value;      // value of the addressed status register
-
+wire  [31:0] i_status_value;      // value of the addressed status register
 
 // Read path
-// ReReg1/ReReg2 are loaded in the s_clk domain *before* read_ready goes high,
+// i_tx_word_hi/i_tx_word_lo are loaded in the s_clk domain *before* i_rd_ready goes high,
 // and the master doesn't clock tick 7 until it sees ready, so they are stable
 // by the time the m_clk blocks send them.
-logic [15:0] ReReg1 = 16'h0000; // first word the slave sends back (high half of the 32-bit value)
-logic [15:0] ReReg2 = 16'h0000; // second word the slave sends back (low half)
-wire  [15:0] ReReg0;            // CRC of ReReg1, driven by crc_encoder 'encode'
-wire  [15:0] ReReg3;            // CRC of ReReg2, driven by crc_encoder 'encode_lo'
-logic read_ready = 1'b0;        // s_clk domain: ReReg1/ReReg2 are loaded and ready to send; driven onto ms_io during a read
+logic [15:0] i_tx_word_hi = 16'h0000; // first word the slave sends back (high half of the 32-bit value)
+logic [15:0] i_tx_word_lo = 16'h0000; // second word the slave sends back (low half)
+wire  [15:0] i_tx_crc;               // CRC of i_tx_word_hi (tick 8) or i_tx_word_lo (tick 10), driven by crc_encoder_inst
 
-logic read_req = 1'b0;          // m_clk domain: master asked for a read, address is in {R2, R1}
-wire  read_req_sync;            // read_req synchronised into s_clk
+logic i_rd_req_async = 1'b0;          // m_clk domain: master asked for a read, address is in {i_rx_word[0], i_rx_word[1]}
+wire  i_rd_req;            // i_rd_req_async synchronised into s_clk
 
 // Write path
-// After tick 7 of a write: {R4, R3} = address, {R2, R1} = data. They aren't reset, so they
+// After tick 7 of a write: {i_rx_word[0], i_rx_word[1]} = address, {i_rx_word[2], i_rx_word[3]} = data. They aren't reset, so they
 // hold until the next transaction overwrites them from tick 1.
-logic write_req = 1'b0;         // m_clk domain: set at tick 11, cleared at the next handshake
-assign write_addr = {R4, R3};
-assign write_data = {R2, R1};
+logic i_wr_req_async = 1'b0;         // m_clk domain: set at tick 11, cleared at the next handshake
+assign m_axi_awaddr = {i_rx_word[0], i_rx_word[1]};
+assign m_axi_wdata  = {i_rx_word[2], i_rx_word[3]};
+assign {m_axi_awprot, m_axi_arprot, m_axi_wstrb, m_axi_bready, m_axi_rready} = {3'b000, 3'b000, 4'b1111, 1'b1, 1'b1};
 
 // Read fetch FSM state (s_clk domain):
-//   2'b00 = idle, waiting for a read request
-//   2'b01 = fetch, waiting for the user logic to answer fetch_data
-//   2'b10 = ready, data loaded, read_ready is high
-logic [1:0] rd_state = 2'b00;
+//   FETCH_IDLE_ST  = idle, waiting for a read request
+//   FETCH_ADDR_ST  = fetch, waiting for the AXI read (arready, then rvalid in FETCH_DATA_ST)
+//   FETCH_READY_ST = ready, data loaded, i_rd_ready is high
+logic [1:0] i_fetch_state = FETCH_IDLE_ST, i_rd_resp = 2'b00, i_wr_resp = 2'b00;
+wire  i_rd_ready = (i_fetch_state == FETCH_READY_ST);        // s_clk domain: i_tx_word_hi/i_tx_word_lo are loaded and ready to send; driven onto ms_io during a read
 
-// Address decode: {R2, R1} holds {first address word, second address word} from tick 3 on
-wire [31:0] rd_addr   = {R2, R1};
-wire [31:0] rd_offset = rd_addr - STATUS_BASE;
-wire        is_status = (rd_offset < STATUS_COUNT);
+// Address decode: {i_rx_word[0], i_rx_word[1]} holds {first address word, second address word} from tick 3 on
+wire [31:0] i_rd_addr       = {i_rx_word[0], i_rx_word[1]};
+wire        i_is_status     = (i_rd_addr < STATUS_COUNT);
 
 // Status registers: read combinationally, so a status read is ready without delay
-status_registers status_regs(.addr(rd_offset[2:0]), .rdata(status_value));
+status_registers status_registers_inst(.addr(i_rd_addr[2:0]), .rdata(i_status_value));
 
-// The user's memory fetch system reads from the requested address
-assign fetch_addr = rd_addr;
-
-
-
+assign m_axi_araddr = i_rd_addr;
 
 // synchronisers
-dff_synchroniser M_clk_request(.clk(s_clk), .srst(1'b0), .async(m_clk), .sync(m_req_wire));
-dff_synchroniser ms_io_synchroniser(.clk(s_clk), .srst(1'b0), .async(ms_io), .sync(ms_io_sync));
-dff_synchroniser read_req_synchroniser(.clk(s_clk), .srst(1'b0), .async(read_req), .sync(read_req_sync));
-dff_synchroniser write_req_synchroniser(.clk(s_clk), .srst(1'b0), .async(write_req), .sync(write_request));
-
-
+dff_synchroniser m_clk_sync_inst(.clk(s_clk), .srst(1'b0), .async(m_clk), .sync(i_m_clk));
+dff_synchroniser rd_req_sync_inst(.clk(s_clk), .srst(1'b0), .async(i_rd_req_async), .sync(i_rd_req));
+dff_synchroniser wr_req_sync_inst(.clk(s_clk), .srst(1'b0), .async(i_wr_req_async), .sync(i_wr_req));
+dff_synchroniser done_sync_inst(.clk(s_clk), .srst(1'b0), .async(i_done_async), .sync(i_done));
 
 // ------------------------------------------------------------------------------------------------------------------
 // STAGE 1: Handshake
@@ -115,67 +116,59 @@ dff_synchroniser write_req_synchroniser(.clk(s_clk), .srst(1'b0), .async(write_r
 
 
 // During a read's data phase (from tick 6, once the slave takes ms_io) the line carries
-// read_ready, so the master knows when it can clock tick 7. Otherwise it carries s_ack.
-assign ms_io = ms_io_wren ? ((data_en && !rdwr) ? read_ready : s_ack) : 1'bz;
+// i_rd_ready, so the master knows when it can clock tick 7. Otherwise it carries i_ack.
+assign ms_io = i_ack_drive ? i_ack : (i_bus_drive && i_data_phase && !i_wr_transaction) ? i_rd_ready : 1'bz;
 
-always @(m_req_wire) begin
-    if (handshake_en) begin
-        m_request <= m_req_wire;
-    end
-end
-
-// First half of handshake
-always_ff @(posedge m_request) begin
-    // Detect m_request, send back handshake and allow bus control
-    s_ack <= m_request & s_valid;
-    ms_io_wren <= 1'b1;
-    Global_rst <= 1'b0;
-    write_req  <= 1'b0;   // new transaction: the last write's address/data are about to be overwritten
-
-
-end
-
-// second half of handshake
-always_ff @(negedge m_request) begin
-    //
-    ms_io_wren <= 0; // Slave will let go of the ms_io line
-    m_ack <= 1'b1; // Control signal to indicate master acknowledges.
-    handshake_en <= 1'b0; // Stops m_request from being toggled multiple times.
-    data_en <= 1'b1;
-
+always_ff @(posedge s_clk) begin
+    i_m_clk_d1  <= i_m_clk;
+    i_done_d1     <= i_done;
+    i_wr_req_d1   <= i_wr_req;
+    i_timeout_cnt <= ((i_bus_state == IDLE_ST) || (i_m_clk != i_m_clk_d1) || (i_rd_req && !i_rd_ready)) ? 6'd0 : i_timeout_cnt + 1;
+    case (i_bus_state)
+    IDLE_ST      : if (i_m_clk) begin i_ack <= s_valid && !i_axi_wr_busy; i_bus_state <= HANDSHAKE_ST; end
+    HANDSHAKE_ST : if (!i_m_clk) i_bus_state <= i_ack ? DATA_ST : IDLE_ST;
+    DATA_ST      : if (i_done != i_done_d1) i_bus_state <= IDLE_ST;
+    endcase
+    if (&i_timeout_cnt) i_bus_state <= IDLE_ST;
+    if (i_wr_req && !i_wr_req_d1) begin m_axi_awvalid <= 1'b1; m_axi_wvalid <= 1'b1; i_axi_wr_busy <= 1'b1; end
+    if (m_axi_awvalid && m_axi_awready) m_axi_awvalid <= 1'b0;
+    if (m_axi_wvalid && m_axi_wready) m_axi_wvalid <= 1'b0;
+    if (m_axi_bvalid) begin i_axi_wr_busy <= 1'b0; i_wr_resp <= m_axi_bresp; end
 end
 
 // ------------------------------------------------------------------------------------------------------------------
 // STAGE 2 (and 3): Data bus
 // ------------------------------------------------------------------------------------------------------------------
 
-assign data = data_wr_en ? s_rdata : 16'bz;
+assign ms_data = (i_bus_drive && i_data_phase) ? (m_clk ? i_bus_out_rise : i_bus_out_fall) : 16'bz;
 
 // In the background we have the CRC decoder and encoder working their magic:
-crc_decoder decode(.data(R1), .crc(R0), .correct(crc_pf));
-crc_encoder encode(.data(ReReg1), .crc(ReReg0));
-crc_encoder encode_lo(.data(ReReg2), .crc(ReReg3));
+crc_decoder crc_decoder_inst(.data(i_rx_word[i_rise_beat[1:0] - 2'd1]), .crc(i_rx_crc), .correct(i_crc_ok));
+crc_encoder crc_encoder_inst(.data(i_rise_beat[0] ? i_tx_word_lo : i_tx_word_hi), .crc(i_tx_crc));
 
 
 // Posedge of M_clock: data words + CRC results
 always_ff @(posedge m_clk) begin
-    if (data_en) begin
-        pos_tick <= pos_tick + 1;
-        cycle    <= cycle + 1;
+    if (!i_data_phase) begin
+        i_rise_beat    <= 3'd0;
+        i_wr_req_async <= 1'b0;
+        i_rd_req_async <= 1'b0;
+    end else begin
+        i_rise_beat <= i_rise_beat + 1;
 
-        casez ({pos_tick, rdwr})
-        {3'd0, 1'b?} : begin R1 <= data ; end                                                                                  // tick 1
-        {3'd1, 1'b?} : begin R2 <= R1 ; R1 <= data ; R5[3:0] <= crc_pf ? 4'b1010 : 4'b0101; rdwr <= ms_io_sync ; end           // tick 3
+        casez ({i_rise_beat, i_wr_transaction})
+        ADDR_HI_ST    : begin i_rx_word[0] <= ms_data ; end                                                                  // tick 1
+        ADDR_LO_ST    : begin i_rx_word[1] <= ms_data ; i_crc_pass[0] <= i_crc_ok ; i_wr_transaction <= ms_io ; end        // tick 3
         // Write Cases
-        {3'd2, 1'b1} : begin R3 <= R2 ; R2 <= R1 ; R1 <= data ; R5[7:4] <= crc_pf ? 4'b1010 : 4'b0101; end                     // tick 5
-        {3'd3, 1'b1} : begin R4 <= R3 ; R3 <= R2 ; R2 <= R1 ; R1 <= data ; R5[11:8] <= crc_pf ? 4'b1010 : 4'b0101; end         // tick 7
-        {3'd4, 1'b1} : begin R5[15:12] <= crc_pf ? 4'b1010 : 4'b0101; end                                                      // tick 9
-        {3'd5, 1'b1} : begin s_rdata <= R5 ; write_req <= (R5 == 16'hAAAA) ; end                                              // tick 11, flag the write for the user's code (as write_request on s_clk), only if all 4 CRCs passed
+        WR_DATA_HI_ST : begin i_rx_word[2] <= ms_data ; i_crc_pass[1] <= i_crc_ok ; end                                     // tick 5
+        WR_DATA_LO_ST : begin i_rx_word[3] <= ms_data ; i_crc_pass[2] <= i_crc_ok ; end                                     // tick 7
+        WR_CHECK_ST   : begin i_crc_pass[3] <= i_crc_ok ; end                                                                // tick 9
+        WR_STATUS_ST  : begin i_bus_out_rise <= i_rx_status ; i_wr_req_async <= &i_crc_pass ; end                           // tick 11, flag the write for the AXI write (as i_wr_req on s_clk), only if all 4 CRCs passed
         // Read Cases
-        {3'd2, 1'b0} : begin R5[7:4] <= crc_pf ? 4'b1010 : 4'b0101; R5[15:8] <= 8'h00; read_req <= 1'b1; end   // tick 5, master lets go of data and ms_io; address is in {R2, R1}, start the fetch. Clear the unused R5 nibbles (no reset any more).
-        {3'd3, 1'b0} : begin s_rdata <= ReReg1 ; end                                         // tick 7, This tick happens after the slave tells the master it is ready to send data (read_ready on ms_io).
-        {3'd4, 1'b0} : begin s_rdata <= ReReg2 ; end                                         // tick 9
-        {3'd5, 1'b0} : begin s_rdata <= R5 ; end                                             // tick 11, send over crc_pf bits
+        RD_FETCH_ST   : begin i_crc_pass[1] <= i_crc_ok ; i_rd_req_async <= 1'b1; end   // tick 5, master lets go of ms_data and ms_io; address is in {i_rx_word[0], i_rx_word[1]}, start the fetch.
+        RD_SEND_HI_ST : begin i_bus_out_rise <= i_tx_word_hi ; end                                       // tick 7, This tick happens after the slave tells the master it is ready to send data (i_rd_ready on ms_io).
+        RD_SEND_LO_ST : begin i_bus_out_rise <= i_tx_word_lo ; end                                       // tick 9
+        RD_STATUS_ST  : begin i_bus_out_rise <= {4'd0, i_wr_resp, i_rd_resp, i_rx_status[7:0]} ; end      // tick 11, send over i_crc_ok bits
 
         default      : ; // hold everything
         endcase
@@ -184,24 +177,22 @@ end
 
 // Negedge of M_clock: CRCs
 always_ff @(negedge m_clk) begin
-    if (data_en) begin
-        neg_tick <= neg_tick + 1;
-
-        casez ({neg_tick, rdwr})
+    if (!i_data_phase) begin
+        i_bus_drive <= 1'b0;
+    end else begin
+        casez ({i_rise_beat - 3'd1, i_wr_transaction})
         // Address CRCs
-        {3'd0, 1'b?} : begin R0 <= data ; end   // tick 2
-        {3'd1, 1'b?} : begin R0 <= data ; end   // tick 4
+        ADDR_HI_ST    : begin i_rx_crc <= ms_data ; end   // tick 2
+        ADDR_LO_ST    : begin i_rx_crc <= ms_data ; end   // tick 4
         // Write CRCs and data line handovers
-        {3'd2, 1'b1} : begin R0 <= data ; end   // tick 6
-        {3'd3, 1'b1} : begin R0 <= data ; end   // tick 8
-        {3'd4, 1'b1} : begin data_wr_en <= 1 ; ms_io_wren <= 1'b1 ; end   // tick 10, hand over control to slave
-        {3'd5, 1'b1} : begin Global_rst <= 1'b1; end   // tick 12, Reset
+        WR_DATA_HI_ST : begin i_rx_crc <= ms_data ; end   // tick 6
+        WR_DATA_LO_ST : begin i_rx_crc <= ms_data ; end   // tick 8
+        WR_CHECK_ST   : begin i_bus_drive <= 1 ; end   // tick 10, hand over control to slave
         // Read Cases
-        {3'd2, 1'b0} : begin data_wr_en <= 1 ; ms_io_wren <= 1'b1 ; end   // tick 6, Take control of data and ms_io lines (ms_io now shows read_ready)
-        {3'd3, 1'b0} : begin s_rdata <= ReReg0 ; end   // tick 8, CRC of ReReg1
-        {3'd4, 1'b0} : begin s_rdata <= ReReg3 ; end   // tick 10, CRC of ReReg2
-        {3'd5, 1'b0} : begin Global_rst <= 1'b1; end   // tick 12, Reset
-
+        RD_FETCH_ST   : begin i_bus_drive <= 1 ; end   // tick 6, Take control of ms_data and ms_io lines (ms_io now shows i_rd_ready)
+        RD_SEND_HI_ST : begin i_bus_out_fall <= i_tx_crc ; end   // tick 8, CRC of i_tx_word_hi
+        RD_SEND_LO_ST : begin i_bus_out_fall <= i_tx_crc ; end   // tick 10, CRC of i_tx_word_lo
+        WR_STATUS_ST, RD_STATUS_ST : begin i_bus_drive <= 1'b0; i_done_async <= ~i_done_async; end   // tick 12, Reset
 
         default      : ; // hold
         endcase
@@ -214,73 +205,32 @@ end
 
 // If we get a read request, then check if its a status register or external, Then fetch and hold until ready to send.
 always_ff @(posedge s_clk) begin
-    if (!read_req_sync) begin
-        rd_state   <= 2'b00;
-        fetch_data <= 1'b0;
-        read_ready <= 1'b0;
+    if (!i_rd_req) begin
+        i_fetch_state <= FETCH_IDLE_ST;
     end else begin
-        case (rd_state)
-        2'b00 : begin
-            if (is_status) begin
-                // Address is a status register: load the value at that address into the ReReg's
-                ReReg1     <= status_value[31:16];
-                ReReg2     <= status_value[15:0];
-                read_ready <= 1'b1;     // then raise ready to send flag
-                rd_state   <= 2'b10;
+        case (i_fetch_state)
+        FETCH_IDLE_ST : begin
+            if (i_is_status) begin
+                // Address is a status register: load the value at that address into the i_tx_word's
+                {i_tx_word_hi, i_tx_word_lo} <= i_status_value; i_rd_resp <= 2'b00;
+                i_fetch_state <= FETCH_READY_ST;
             end else begin
-                // Not a status register: raise a fetch data flag.
-                // When I bring this over to the actual fpga code, this flag is a trigger for a user's own memory fetch system.
-                fetch_data <= 1'b1;
-                rd_state   <= 2'b01;
+                m_axi_arvalid <= 1'b1;
+                i_fetch_state <= FETCH_ADDR_ST;
             end
         end
-        2'b01 : begin
+        FETCH_ADDR_ST : if (m_axi_arready) begin m_axi_arvalid <= 1'b0; i_fetch_state <= FETCH_DATA_ST; end
+        FETCH_DATA_ST : begin
             // keep waiting... until the fetch data flag gets answered
-            if (data_fetched) begin
-                ReReg1     <= rdata[31:16];
-                ReReg2     <= rdata[15:0];
-                fetch_data <= 1'b0;
-                read_ready <= 1'b1;     // raise the ready to send flag
-                rd_state   <= 2'b10;
+            if (m_axi_rvalid) begin
+                {i_tx_word_hi, i_tx_word_lo} <= m_axi_rdata;
+                i_rd_resp     <= m_axi_rresp;
+                i_fetch_state <= FETCH_READY_ST;
             end
         end
-        2'b10 : ; // hold until the transaction ends
-        default  : rd_state <= 2'b00;
+        FETCH_READY_ST : ; // hold until the transaction ends
         endcase
     end
 end
-
-
-
-// ------------------------------------------------------------------------------------------------------------------
-// RESET BLOCK
-// ------------------------------------------------------------------------------------------------------------------
-
-// Puts the control registers back to their start values, so the next handshake starts
-// from a clean state. The data registers (R0-R5, s_rdata) aren't reset: they get
-// overwritten by the next transaction.
-// Some of these are redundant, But I'll look into that after I have the full bus working.
-always_ff @(posedge Global_rst) begin
-    // Handshake control
-    m_request    <= 1'b0;
-    handshake_en <= 1'b1;   // must go back to 1 or the next handshake is ignored
-    s_ack        <= 1'b0;
-    m_ack        <= 1'b0;
-    ms_io_wren   <= 1'b0;   // release ms_io
-
-    // Data control
-    data_en    <= 1'b0;
-    data_wr_en <= 1'b0;     // release the data bus
-    rdwr       <= 1'b1;     // back to default direction (set from ms_io at tick 3)
-    pos_tick   <= 3'd0;
-    neg_tick   <= 3'd0;
-    cycle      <= 3'd0;
-    read_req   <= 1'b0;     // sends the STAGE 4 fetch FSM back to idle (it clears read_ready and fetch_data itself)
-
-end
-
-
-
-
 
 endmodule
