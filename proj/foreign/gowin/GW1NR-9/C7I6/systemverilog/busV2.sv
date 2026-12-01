@@ -39,7 +39,12 @@ module busv2 (
 
 );
 
+
+
+
+// -----------------------------------------------------------------------
 // internal signals (Apologies for the current mess)
+// -----------------------------------------------------------------------
 logic i_ack       = 1'b0;    // value the slave drives onto ms_io
 logic i_bus_drive = 1'b0; // slave cannot write to ms_data initially.
 logic [15:0] i_rx_crc = '0;
@@ -50,6 +55,8 @@ logic [15:0] i_bus_out_rise = 16'h0000, i_bus_out_fall = 16'h0000;
 wire i_crc_ok;
 logic i_wr_transaction = 1'b1;
 logic [2:0] i_rise_beat = 3'd0; // number of m_clk rising edges seen since i_data_phase went high
+logic i_fall_tg = 1'b0;
+wire [3:0] i_next_tick = {i_rise_beat, ~(i_rise_beat[0] ^ i_fall_tg)};
 wire i_m_clk, i_wr_req;
 logic i_m_clk_d1 = 1'b0, i_done_d1 = 1'b0, i_wr_req_d1 = 1'b0, i_axi_wr_busy = 1'b0;
 logic [5:0] i_timeout_cnt = 6'd0;
@@ -58,11 +65,25 @@ wire  i_ack_drive = i_bus_state[0], i_data_phase = i_bus_state[1];
 logic i_done_async = 1'b0;
 wire i_done;
 
+
+
+
+
+// --------------------------------------------
+// State/Case Names
+// --------------------------------------------
+
 localparam logic [1:0] IDLE_ST = 2'b00, HANDSHAKE_ST = 2'b01, DATA_ST = 2'b10;
-localparam logic [3:0] ADDR_HI_ST    = 4'b000?, ADDR_LO_ST    = 4'b001?,
-                       WR_DATA_HI_ST = 4'b0101, WR_DATA_LO_ST = 4'b0111, WR_CHECK_ST   = 4'b1001, WR_STATUS_ST = 4'b1011,
-                       RD_FETCH_ST   = 4'b0100, RD_SEND_HI_ST = 4'b0110, RD_SEND_LO_ST = 4'b1000, RD_STATUS_ST = 4'b1010;
+localparam logic [4:0] T1_ADDR_HI_ST      = 5'b0001?, T2_ADDR_HI_CRC_ST    = 5'b0010?, T3_ADDR_LO_ST      = 5'b0011?, T4_ADDR_LO_CRC_ST     = 5'b0100?,
+                       T5_WR_DATA_HI_ST   = 5'b01011, T6_WR_DATA_HI_CRC_ST = 5'b01101, T7_WR_DATA_LO_ST   = 5'b01111, T8_WR_DATA_LO_CRC_ST  = 5'b10001,
+                       T9_WR_CHECK_ST     = 5'b10011, T10_WR_TAKE_BUS_ST   = 5'b10101, T11_WR_STATUS_ST   = 5'b10111,
+                       T5_RD_FETCH_ST     = 5'b01010, T6_RD_TAKE_BUS_ST    = 5'b01100, T7_RD_SEND_HI_ST   = 5'b01110, T8_RD_SEND_HI_CRC_ST  = 5'b10000,
+                       T9_RD_SEND_LO_ST   = 5'b10010, T10_RD_SEND_LO_CRC_ST = 5'b10100, T11_RD_STATUS_ST  = 5'b10110, T12_END_ST            = 5'b1100?;
 localparam logic [1:0] FETCH_IDLE_ST = 2'b00, FETCH_ADDR_ST = 2'b01, FETCH_DATA_ST = 2'b11, FETCH_READY_ST = 2'b10;
+
+
+
+
 
 // Status Register Setup: 8 x 32-bit registers, held in status_registers.sv (instantiated below)
 // Addresses 0 .. 7 map to registers 0..7 (one address per register).
@@ -147,6 +168,41 @@ crc_decoder crc_decoder_inst(.data(i_rx_word[i_rise_beat[1:0] - 2'd1]), .crc(i_r
 crc_encoder crc_encoder_inst(.data(i_rise_beat[0] ? i_tx_word_lo : i_tx_word_hi), .crc(i_tx_crc));
 
 
+logic i_rx_load, i_crc_check, i_dir_sample, i_out_rise_en, i_wr_req_set, i_rd_req_set;
+logic i_rx_crc_load, i_bus_drive_on, i_out_fall_en, i_xfer_end;
+logic [15:0] i_out_rise_val;
+
+always_comb begin
+    {i_rx_load, i_crc_check, i_dir_sample, i_out_rise_en, i_wr_req_set, i_rd_req_set} = '0;
+    {i_rx_crc_load, i_bus_drive_on, i_out_fall_en, i_xfer_end} = '0;
+    i_out_rise_val = i_rx_status;
+
+    casez ({i_next_tick, i_wr_transaction})
+    T1_ADDR_HI_ST         : i_rx_load = 1'b1;                                                      // tick 1
+    T2_ADDR_HI_CRC_ST     : i_rx_crc_load = 1'b1;                                                  // tick 2
+    T3_ADDR_LO_ST         : begin i_rx_load = 1'b1; i_crc_check = 1'b1; i_dir_sample = 1'b1; end   // tick 3
+    T4_ADDR_LO_CRC_ST     : i_rx_crc_load = 1'b1;                                                  // tick 4
+    // Write Cases
+    T5_WR_DATA_HI_ST      : begin i_rx_load = 1'b1; i_crc_check = 1'b1; end                        // tick 5
+    T6_WR_DATA_HI_CRC_ST  : i_rx_crc_load = 1'b1;                                                  // tick 6
+    T7_WR_DATA_LO_ST      : begin i_rx_load = 1'b1; i_crc_check = 1'b1; end                        // tick 7
+    T8_WR_DATA_LO_CRC_ST  : i_rx_crc_load = 1'b1;                                                  // tick 8
+    T9_WR_CHECK_ST        : i_crc_check = 1'b1;                                                    // tick 9
+    T10_WR_TAKE_BUS_ST    : i_bus_drive_on = 1'b1;                                                 // tick 10, hand over control to slave
+    T11_WR_STATUS_ST      : begin i_out_rise_en = 1'b1; i_wr_req_set = 1'b1; end                   // tick 11, flag the write for the AXI write (as i_wr_req on s_clk), only if all 4 CRCs passed
+    // Read Cases
+    T5_RD_FETCH_ST        : begin i_crc_check = 1'b1; i_rd_req_set = 1'b1; end                     // tick 5, master lets go of ms_data and ms_io; address is in {i_rx_word[0], i_rx_word[1]}, start the fetch.
+    T6_RD_TAKE_BUS_ST     : i_bus_drive_on = 1'b1;                                                 // tick 6, Take control of ms_data and ms_io lines (ms_io now shows i_rd_ready)
+    T7_RD_SEND_HI_ST      : begin i_out_rise_en = 1'b1; i_out_rise_val = i_tx_word_hi; end         // tick 7, This tick happens after the slave tells the master it is ready to send data.
+    T8_RD_SEND_HI_CRC_ST  : i_out_fall_en = 1'b1;                                                  // tick 8, CRC of i_tx_word_hi
+    T9_RD_SEND_LO_ST      : begin i_out_rise_en = 1'b1; i_out_rise_val = i_tx_word_lo; end         // tick 9
+    T10_RD_SEND_LO_CRC_ST : i_out_fall_en = 1'b1;                                                  // tick 10, CRC of i_tx_word_lo
+    T11_RD_STATUS_ST      : begin i_out_rise_en = 1'b1; i_out_rise_val = {4'd0, i_wr_resp, i_rd_resp, 8'h00} | (i_rx_status & 16'h00FF); end // tick 11, send over i_crc_ok bits
+    T12_END_ST            : i_xfer_end = 1'b1;                                                     // tick 12, Reset
+    default               : ; // hold everything
+    endcase
+end
+
 // Posedge of M_clock: data words + CRC results
 always_ff @(posedge m_clk) begin
     if (!i_data_phase) begin
@@ -155,23 +211,12 @@ always_ff @(posedge m_clk) begin
         i_rd_req_async <= 1'b0;
     end else begin
         i_rise_beat <= i_rise_beat + 1;
-
-        casez ({i_rise_beat, i_wr_transaction})
-        ADDR_HI_ST    : begin i_rx_word[0] <= ms_data ; end                                                                  // tick 1
-        ADDR_LO_ST    : begin i_rx_word[1] <= ms_data ; i_crc_pass[0] <= i_crc_ok ; i_wr_transaction <= ms_io ; end        // tick 3
-        // Write Cases
-        WR_DATA_HI_ST : begin i_rx_word[2] <= ms_data ; i_crc_pass[1] <= i_crc_ok ; end                                     // tick 5
-        WR_DATA_LO_ST : begin i_rx_word[3] <= ms_data ; i_crc_pass[2] <= i_crc_ok ; end                                     // tick 7
-        WR_CHECK_ST   : begin i_crc_pass[3] <= i_crc_ok ; end                                                                // tick 9
-        WR_STATUS_ST  : begin i_bus_out_rise <= i_rx_status ; i_wr_req_async <= &i_crc_pass ; end                           // tick 11, flag the write for the AXI write (as i_wr_req on s_clk), only if all 4 CRCs passed
-        // Read Cases
-        RD_FETCH_ST   : begin i_crc_pass[1] <= i_crc_ok ; i_rd_req_async <= 1'b1; end   // tick 5, master lets go of ms_data and ms_io; address is in {i_rx_word[0], i_rx_word[1]}, start the fetch.
-        RD_SEND_HI_ST : begin i_bus_out_rise <= i_tx_word_hi ; end                                       // tick 7, This tick happens after the slave tells the master it is ready to send data (i_rd_ready on ms_io).
-        RD_SEND_LO_ST : begin i_bus_out_rise <= i_tx_word_lo ; end                                       // tick 9
-        RD_STATUS_ST  : begin i_bus_out_rise <= {4'd0, i_wr_resp, i_rd_resp, i_rx_status[7:0]} ; end      // tick 11, send over i_crc_ok bits
-
-        default      : ; // hold everything
-        endcase
+        if (i_rx_load)     i_rx_word[i_rise_beat[1:0]] <= ms_data;
+        if (i_crc_check)   i_crc_pass[i_rise_beat[1:0] - 2'd1] <= i_crc_ok;
+        if (i_dir_sample)  i_wr_transaction <= ms_io;
+        if (i_out_rise_en) i_bus_out_rise <= i_out_rise_val;
+        if (i_wr_req_set)  i_wr_req_async <= &i_crc_pass;
+        if (i_rd_req_set)  i_rd_req_async <= 1'b1;
     end
 end
 
@@ -179,23 +224,13 @@ end
 always_ff @(negedge m_clk) begin
     if (!i_data_phase) begin
         i_bus_drive <= 1'b0;
+        i_fall_tg   <= 1'b0;
     end else begin
-        casez ({i_rise_beat - 3'd1, i_wr_transaction})
-        // Address CRCs
-        ADDR_HI_ST    : begin i_rx_crc <= ms_data ; end   // tick 2
-        ADDR_LO_ST    : begin i_rx_crc <= ms_data ; end   // tick 4
-        // Write CRCs and data line handovers
-        WR_DATA_HI_ST : begin i_rx_crc <= ms_data ; end   // tick 6
-        WR_DATA_LO_ST : begin i_rx_crc <= ms_data ; end   // tick 8
-        WR_CHECK_ST   : begin i_bus_drive <= 1 ; end   // tick 10, hand over control to slave
-        // Read Cases
-        RD_FETCH_ST   : begin i_bus_drive <= 1 ; end   // tick 6, Take control of ms_data and ms_io lines (ms_io now shows i_rd_ready)
-        RD_SEND_HI_ST : begin i_bus_out_fall <= i_tx_crc ; end   // tick 8, CRC of i_tx_word_hi
-        RD_SEND_LO_ST : begin i_bus_out_fall <= i_tx_crc ; end   // tick 10, CRC of i_tx_word_lo
-        WR_STATUS_ST, RD_STATUS_ST : begin i_bus_drive <= 1'b0; i_done_async <= ~i_done_async; end   // tick 12, Reset
-
-        default      : ; // hold
-        endcase
+        i_fall_tg <= i_rise_beat[0];
+        if (i_rx_crc_load)  i_rx_crc <= ms_data;
+        if (i_bus_drive_on) i_bus_drive <= 1'b1;
+        if (i_out_fall_en)  i_bus_out_fall <= i_tx_crc;
+        if (i_xfer_end) begin i_bus_drive <= 1'b0; i_done_async <= ~i_done_async; end
     end
 end
 
