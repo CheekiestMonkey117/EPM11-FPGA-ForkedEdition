@@ -1,14 +1,3 @@
-`timescale 1ns/1ps
-
-// busv2: the same bus as busV2.sv, with fewer registers and shorter m_clk paths.
-//
-// What changed from busV2.sv (the RP2350 sees exactly the same bus):
-// - rx_word is a shift register (newest word in rx_word[0]), so the CRC check needs no word mux.
-// - Rising-edge and falling-edge ticks are both decoded straight from rise_beat
-//   (rising tick = {rise_beat, 1}, falling tick = {rise_beat, 0}), so fall_tg and next_tick are gone.
-// - ms_data is driven from a mux on rise_beat (and the CRC of that word), not from two output registers.
-// - Read data is not copied: RREADY stays low until the master has clocked the data out, so the
-//   AXI slave holds RDATA/RRESP for us. Status reads come straight from the status registers.
 
 module busv2 (
     input   logic           s_clk,
@@ -40,12 +29,11 @@ module busv2 (
 
 );
 
-
-
-
 // -----------------------------------------------------------------------
-// internal signals
+// STAGE 0: Signals, State names, general setup and synchronisers
 // -----------------------------------------------------------------------
+
+// ----- Internal Signals --------------
 logic ack;          // value the slave drives onto ms_io
 logic bus_drive;    // slave drives ms_data (cleared at every handshake)
 logic [15:0] rx_crc;
@@ -64,13 +52,7 @@ logic done_async = 1'b0;
 wire done;
 
 
-
-
-
-// --------------------------------------------
-// State/Case Names
-// --------------------------------------------
-
+// -------State/Case Names ------------------
 localparam logic [1:0] IDLE_ST = 2'b00, HANDSHAKE_ST = 2'b01, DATA_ST = 2'b10;
 localparam logic [4:0] T1_ADDR_HI_ST      = 5'b0001?, T2_ADDR_HI_CRC_ST    = 5'b0010?, T3_ADDR_LO_ST      = 5'b0011?, T4_ADDR_LO_CRC_ST     = 5'b0100?,
                        T5_WR_DATA_HI_ST   = 5'b01011, T6_WR_DATA_HI_CRC_ST = 5'b01101, T7_WR_DATA_LO_ST   = 5'b01111, T8_WR_DATA_LO_CRC_ST  = 5'b10001,
@@ -79,17 +61,12 @@ localparam logic [4:0] T1_ADDR_HI_ST      = 5'b0001?, T2_ADDR_HI_CRC_ST    = 5'b
                        T9_RD_SEND_LO_ST   = 5'b10010, T10_RD_SEND_LO_CRC_ST = 5'b10100, T11_RD_STATUS_ST  = 5'b10110, T12_END_ST            = 5'b1100?;
 localparam logic [1:0] FETCH_IDLE_ST = 2'b00, FETCH_ADDR_ST = 2'b01, FETCH_DATA_ST = 2'b11, FETCH_READY_ST = 2'b10;
 
-
-
-
-
 // Status Register Setup: 8 x 32-bit registers, addresses 0 .. 7
 localparam int          STATUS_COUNT = 8;
 wire  [31:0] status_value;      // value of the addressed status register
 
 
-
-
+// ---------------------Handshake Signals----------------------
 // One request for both directions: set at tick 5 of a read, or tick 11 of a write (only if all 4 CRCs passed),
 // cleared at the next handshake. wr_transaction is fixed from tick 3, before req rises, so it is safe to read on s_clk.
 logic req_async = 1'b0;   // m_clk domain
@@ -97,20 +74,16 @@ wire  req;                // req_async synchronised into s_clk
 wire  rd_req = req && !wr_transaction, wr_req = req && wr_transaction;
 
 
-
-
+// ----------- read/write AXI outputs -------------------------
 // Write path: after a write, rx_word = {address hi, address lo, data hi, data lo}.
 // Read path:  after tick 3 of a read, rx_word[1:0] = {address hi, address lo}.
-// They aren't reset, so they hold until the next transaction shifts new words in.
 assign AWADDR = {rx_word[3], rx_word[2]};
 assign WDATA  = {rx_word[1], rx_word[0]};
 assign ARADDR = {rx_word[1], rx_word[0]};
 assign {AWPROT, ARPROT, WSTRB, BREADY} = {3'b000, 3'b000, 4'b1111, 1'b1};
 
 
-
-
-// Read fetch FSM state (s_clk domain):
+// ---------- Read fetch FSM state ----------------------------
 //   FETCH_IDLE_ST  = idle, waiting for a read request
 //   FETCH_ADDR_ST  = fetch, waiting for the AXI read (arready, then rvalid in FETCH_DATA_ST)
 //   FETCH_READY_ST = ready, data available, rd_ready is high
@@ -126,19 +99,20 @@ wire [31:0] rd_data   = is_status ? status_value : RDATA;
 wire [1:0]  rd_resp   = is_status ? 2'b00 : RRESP;
 
 
-
-// Status registers: read combinationally (ARADDR = {rx_word[1], rx_word[0]} holds the address from tick 3 on)
+// ----------- Status registers ----------------------------- 
+// read combinationally (ARADDR = {rx_word[1], rx_word[0]} holds the address from tick 3 on)
 status_registers status_registers_inst(.addr(ARADDR[2:0]), .rdata(status_value));
 
-// synchronisers
+
+// ----------- synchronisers ----------------------------
 dff_synchroniser m_clk_sync_inst(.clk(s_clk), .async(m_clk), .sync(m_clk_sync));
 dff_synchroniser req_sync_inst(.clk(s_clk), .async(req_async), .sync(req));
 dff_synchroniser done_sync_inst(.clk(s_clk), .async(done_async), .sync(done));
 
+
 // ------------------------------------------------------------------------------------------------------------------
 // STAGE 1: Handshake
 // ------------------------------------------------------------------------------------------------------------------
-
 
 // During a read's data phase (from tick 6, once the slave takes ms_io) the line carries
 // rd_ready, so the master knows when it can clock tick 7. Otherwise it carries ack.
