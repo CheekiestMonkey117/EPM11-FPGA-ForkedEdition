@@ -1,5 +1,3 @@
-`timescale 1ns/1ps
-
 module dff_synchroniser #(
     parameter SYNC_STAGES   = 2,
     parameter SYNC_DEFAULT  = 1'b0

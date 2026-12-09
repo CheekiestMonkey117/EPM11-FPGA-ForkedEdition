@@ -1,5 +1,3 @@
-`timescale 1ns/1ps
-
 // Module for decoding a 16 bit value's 16 bit CRC.
 
 module crc_decoder (

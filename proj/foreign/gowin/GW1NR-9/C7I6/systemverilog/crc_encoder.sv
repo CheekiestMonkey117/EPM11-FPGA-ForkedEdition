@@ -1,5 +1,3 @@
-`timescale 1ns/1ps
-
 // Module for encoding a 16 bit value's 16 bit CRC.
 //
 // NOTE: CRC-16/CCITT-FALSE, MSB first. The non-zero
