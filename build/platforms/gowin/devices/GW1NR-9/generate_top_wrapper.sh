@@ -284,6 +284,29 @@ localparam WATCH_COUNT      = 4;
                 .probe_bus          (i_probe_bus),
                 .probe_watch        (i_probe_watch)
             );
+
+            // NOTE: oscilloscope test point (-t only):
+            //
+            //      pad_io[1]   FPGA pin 20 (IOB4B)     m_clk, straight from pad_cpu[16]
+            //
+            // user.sv leaves pad_io tri-stated.
+            //
+            // Safety buffer: a plain assign from the m_clk pad to
+            // another pad crashed Gowin synthesis (dead loop in
+            // searchFrontSrcPin), so the wire goes through one
+            // kept LUT1 buffer (INIT 2'b10: F = I0). Still no
+            // flops, just a few ns of extra delay...
+
+            wire i_mclk_tp /* synthesis syn_keep=1 */;
+
+            LUT1 #(
+                .INIT               (2'b10)
+            ) i_mclk_tp_buf (
+                .F                  (i_mclk_tp),
+                .I0                 (pad_cpu[16])
+            );
+
+            assign pad_io[1] = i_mclk_tp;
         end
     endgenerate
 
