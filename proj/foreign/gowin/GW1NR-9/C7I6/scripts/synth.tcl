@@ -27,8 +27,11 @@ proc gowin_systemverilog {} {
 
         dff_synchroniser.sv
 
-        cpu_bus.sv
-        cpu_bus_test.sv
+        busV2.sv
+        crc_encoder.sv
+        crc_decoder.sv
+        status_registers.sv
+        busv2_test.sv
 
         ram_memory.sv
         psram_controller.sv
