@@ -42,7 +42,7 @@ module top #(
 
     inout   wire    [15:0]      cpu_data_async,
     input                       cpu_clk_async,
-    input                       cpu_wr_async,
+    inout   wire                cpu_io_async,
 
     output  [CS_WIDTH-1:0]      psram_ck,
     output  [CS_WIDTH-1:0]      psram_ck_n,
@@ -119,7 +119,6 @@ localparam int CLK_FREQUENCY_HZ = CLK_FREQUENCY_MHZ * 1000000;
     wire    [0:0]           i_mbus_sram_valid;
     reg     [0:0]           i_mbus_sram_ready;
 
-    reg                     i_cpu_wstrb;
 
 
 
@@ -135,24 +134,21 @@ localparam int CLK_FREQUENCY_HZ = CLK_FREQUENCY_MHZ * 1000000;
     //
     // -------------------------------------------------
 
-    cpu_bus cpu_bus_inst (
-        .clk            (i_sysclk),
-        .srst           (~i_soft_reset_n),
+    busv2 busv2_inst (
+        .s_clk          (i_sysclk),
+        .s_valid        (i_soft_reset_n),
 
-        .cpu_data_async (cpu_data_async),
-        .cpu_clk_async  (cpu_clk_async),
-        .cpu_wr_async   (cpu_wr_async),
+        .m_clk          (cpu_clk_async),
+        .ms_io          (cpu_io_async),
+        .ms_data        (cpu_data_async),
 
-        .m_addr         (cpu_addr),
-        .m_wdata        (cpu_wdata),
-        .m_wstrb        (i_cpu_wstrb),
-        .m_rdata        (cpu_rdata),
-        .m_valid        (cpu_valid),
-        .m_ready        (cpu_ready)
+        .cpu_addr       (cpu_addr),
+        .cpu_wdata      (cpu_wdata),
+        .cpu_wstrb      (cpu_wstrb),
+        .cpu_rdata      (cpu_rdata),
+        .cpu_valid      (cpu_valid),
+        .cpu_ready      (cpu_ready)
     );
-
-    assign cpu_wstrb = { i_cpu_wstrb, i_cpu_wstrb,
-                            i_cpu_wstrb,  i_cpu_wstrb };
 
 
 
