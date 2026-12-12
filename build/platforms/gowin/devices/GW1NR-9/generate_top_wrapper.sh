@@ -168,7 +168,7 @@ localparam WATCH_COUNT      = 4;
 
         .cpu_data_async             (pad_cpu[15:0]),
         .cpu_clk_async              (pad_cpu[16]),
-        .cpu_wr_async               (pad_cpu[17]),
+        .cpu_io_async               (pad_cpu[17]),
 
         .psram_ck                   (O_psram_ck),
         .psram_ck_n                 (O_psram_ck_n),
@@ -263,30 +263,26 @@ localparam WATCH_COUNT      = 4;
     generate
         if(CPU_BUS_TEST) begin
 
-            cpu_bus_test #(
-                .WATCH_COUNT        (WATCH_COUNT),
+            // NOTE: mock memory on the cpu bus, so the
+            // RP2350 can write and read back registers
+            // at 0x100, 0x104 ... 0x13C (see busv2_test.sv)...
+
+            busv2_test #(
                 .PROBE_BUS_W        (PROBE_BUS_W),
                 .PROBE_WATCH_W      (PROBE_WATCH_W)
-            ) cpu_bus_test_inst (
+            ) busv2_test_inst (
                 .clk                (i_sysclk),
                 .srst               (~i_sysclk_resetn),
 
                 .s_addr             (i_cpu_addr),
-                .s_wrdata           (i_cpu_wdata),
+                .s_wdata            (i_cpu_wdata),
                 .s_wstrb            (i_cpu_wstrb),
-                .s_rddata           (i_cpu_rdata),
+                .s_rdata            (i_cpu_rdata),
                 .s_valid            (i_cpu_valid),
                 .s_ready            (i_cpu_ready),
 
-                .dbg_data           (i_bus_dbg_data),
-                .dbg_beat           (i_bus_dbg_beat),
-
-                .cpu_clk_async      (pad_cpu[16]),
-                .cpu_wr_async       (pad_cpu[17]),
-                .watch_clear_async  (i_eio_out[0]),
-
-                .probe_bus          (probe_bus),
-                .probe_watch        (probe_watch)
+                .probe_bus          (i_probe_bus),
+                .probe_watch        (i_probe_watch)
             );
         end
     endgenerate
