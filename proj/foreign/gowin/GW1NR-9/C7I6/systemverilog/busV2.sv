@@ -123,11 +123,18 @@ end
 // What the slave drives on ms_data. rise_beat has already counted the rising tick just taken:
 //   m_clk high: rise_beat 4 = data hi (T7), 5 = data lo (T9), 6 = status (T11)
 //   m_clk low:  the CRC of that same word (T8, T10)
+// The high-phase word is picked half a period early (word_beat, falling edge), so a rising edge
+// only flips the m_clk select. Picking it from rise_beat on the same edge was too slow (T7, bit 11).
 wire [15:0] status_word = wr_transaction ? rx_status : {8'h00, rx_status[7:0]};
-wire [15:0] tx_word     = (rise_beat[2] & rise_beat[1]) ? status_word : rise_beat[0] ? rd_data[15:0] : rd_data[31:16];
+
+logic [2:0] word_beat = 3'd1;           // the beat the next rising edge starts: rise_beat + 1
+always_ff @(negedge m_clk) word_beat <= data_phase ? rise_beat + 3'd1 : 3'd1;
+
+wire [15:0] tx_word_out = (word_beat[2] & word_beat[1]) ? status_word : word_beat[0] ? rd_data[15:0] : rd_data[31:16];   // driven while m_clk is high
+wire [15:0] tx_word     = (rise_beat[2] & rise_beat[1]) ? status_word : rise_beat[0] ? rd_data[15:0] : rd_data[31:16];   // its CRC is driven while m_clk is low
 wire [15:0] tx_crc;
 
-assign ms_data = (bus_drive && data_phase) ? (m_clk ? tx_word : tx_crc) : 16'bz;
+assign ms_data = (bus_drive && data_phase) ? (m_clk ? tx_word_out : tx_crc) : 16'bz;
 
 // In the background we have the CRC decoder and encoder working their magic:
 crc_decoder crc_decoder_inst(.data(rx_word[0]), .crc(rx_crc), .correct(crc_ok));
